@@ -12,7 +12,7 @@ Review git diffs file-by-file with a checklist workflow.
 
 ## Requirements
 
-- Neovim >= 0.9
+- Neovim >= 0.10 (for `vim.system()`)
 - Git
 
 ## Recommended

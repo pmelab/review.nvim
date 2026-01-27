@@ -21,12 +21,46 @@ local function get_git_icon()
 	return nil
 end
 
+-- Helper to run git commands asynchronously with safety flags
+local function git_command(args, callback)
+	local cmd = vim.list_extend(
+		{ "git", "--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "gc.auto=0" },
+		args
+	)
+
+	vim.system(cmd, { text = true }, function(result)
+		if result.code ~= 0 then
+			local err_msg = vim.trim(result.stderr or "")
+			vim.notify(
+				string.format("Git command failed: %s\n%s", table.concat(args, " "), err_msg),
+				vim.log.levels.ERROR
+			)
+			callback({})
+			return
+		end
+		local lines = vim.split(vim.trim(result.stdout), "\n", { trimempty = true })
+		callback(lines)
+	end)
+end
+
 function M.get_root()
-	return vim.fn.systemlist("git rev-parse --show-toplevel")[1]
+	local cmd = { "git", "--no-pager", "rev-parse", "--show-toplevel" }
+	local result = vim.system(cmd, { text = true }):wait()
+
+	if result.code ~= 0 then
+		vim.notify("Not in a git repository", vim.log.levels.ERROR)
+		return nil
+	end
+
+	return vim.trim(result.stdout)
 end
 
 function M.get_review_path()
-	return M.get_root() .. "/.review"
+	local root = M.get_root()
+	if not root then
+		return nil
+	end
+	return root .. "/.review"
 end
 
 function M.is_review_buffer()
@@ -49,29 +83,38 @@ end
 
 function M.start(base, label)
 	local path = M.get_review_path()
+	if not path then
+		return
+	end
+
 	if vim.fn.filereadable(path) == 1 then
 		vim.cmd("edit " .. path)
 		return
 	end
 
-	local files = vim.fn.systemlist("git diff --name-status " .. base)
-	local lines = {
-		"# Review: " .. label,
-		"<!-- base: " .. base .. " -->",
-		"",
-	}
-	for _, line in ipairs(files) do
-		local status, file = line:match "^(%S+)%s+(.+)$"
-		if status and file then
-			table.insert(lines, "- [ ] " .. status .. " " .. file)
+	git_command({ "diff", "--name-status", base }, function(files)
+		local lines = {
+			"# Review: " .. label,
+			"<!-- base: " .. base .. " -->",
+			"",
+		}
+		for _, line in ipairs(files) do
+			local status, file = line:match("^(%S+)%s+(.+)$")
+			if status and file then
+				table.insert(lines, "- [ ] " .. status .. " " .. file)
+			end
 		end
-	end
-	vim.fn.writefile(lines, path)
-	vim.cmd("edit " .. path)
+		vim.fn.writefile(lines, path)
+		vim.cmd("edit " .. path)
+	end)
 end
 
 function M.pick_and_start()
 	local path = M.get_review_path()
+	if not path then
+		return
+	end
+
 	if vim.fn.filereadable(path) == 1 then
 		vim.cmd("edit " .. path)
 		return
@@ -79,47 +122,54 @@ function M.pick_and_start()
 
 	local items = {}
 
-	local commits = vim.fn.systemlist "git log -10 --format='%h %s'"
-	for _, c in ipairs(commits) do
-		local hash, msg = c:match "^(%S+) (.+)$"
-		if hash then
-			table.insert(items, {
-				text = "  " .. hash .. " " .. msg,
-				base = hash,
-				label = hash,
-			})
+	-- Get commits
+	git_command({ "log", "-10", "--format=%h %s" }, function(commits)
+		for _, c in ipairs(commits) do
+			local hash, msg = c:match("^(%S+) (.+)$")
+			if hash then
+				table.insert(items, {
+					text = "  " .. hash .. " " .. msg,
+					base = hash,
+					label = hash,
+				})
+			end
 		end
-	end
 
-	local branches = vim.fn.systemlist "git branch -a --format='%(refname:short)'"
-	for _, b in ipairs(branches) do
-		if not b:match "HEAD" then
-			table.insert(items, {
-				text = "  " .. b,
-				base = b,
-				label = "vs " .. b,
-			})
-		end
-	end
+		-- Get branches
+		git_command({ "branch", "-a", "--format=%(refname:short)" }, function(branches)
+			for _, b in ipairs(branches) do
+				if not b:match("HEAD") then
+					table.insert(items, {
+						text = "  " .. b,
+						base = b,
+						label = "vs " .. b,
+					})
+				end
+			end
 
-	local uncommitted = vim.fn.systemlist "git diff --name-status HEAD"
-	if #uncommitted > 0 and uncommitted[1] ~= "" then
-		table.insert(items, 1, {
-			text = "  Uncommitted changes",
-			base = "HEAD",
-			label = "uncommitted",
-		})
-	end
+			-- Check uncommitted changes
+			git_command({ "diff", "--name-status", "HEAD" }, function(uncommitted)
+				if #uncommitted > 0 and uncommitted[1] ~= "" then
+					table.insert(items, 1, {
+						text = "  Uncommitted changes",
+						base = "HEAD",
+						label = "uncommitted",
+					})
+				end
 
-	vim.ui.select(items, {
-		prompt = "Review Against",
-		format_item = function(item)
-			return item.text
-		end,
-	}, function(selected)
-		if selected then
-			M.start(selected.base, selected.label)
-		end
+				-- Show picker with all collected items
+				vim.ui.select(items, {
+					prompt = "Review Against",
+					format_item = function(item)
+						return item.text
+					end,
+				}, function(selected)
+					if selected then
+						M.start(selected.base, selected.label)
+					end
+				end)
+			end)
+		end)
 	end)
 end
 
@@ -135,9 +185,12 @@ end
 
 function M.open_file_diff()
 	local line = vim.api.nvim_get_current_line()
-	local file = line:match "^%- %[.%] %S+ (.+)$"
+	local file = line:match("^%- %[.%] %S+ (.+)$")
 	if file then
 		local root = M.get_root()
+		if not root then
+			return
+		end
 		vim.cmd("edit " .. root .. "/" .. file)
 		vim.defer_fn(function()
 			local ok, gitsigns = pcall(require, "gitsigns")
@@ -150,6 +203,10 @@ end
 
 function M.finish()
 	local path = M.get_review_path()
+	if not path then
+		return
+	end
+
 	if vim.fn.filereadable(path) == 1 then
 		vim.fn.delete(path)
 		pcall(vim.cmd, "bdelete " .. path)
@@ -163,17 +220,21 @@ end
 function M.check()
 	if M.is_review_buffer() then
 		M.toggle_done()
-		vim.cmd "write"
+		vim.cmd("write")
 		return
 	end
 
 	local path = M.get_review_path()
-	if vim.fn.filereadable(path) ~= 1 then
+	if not path or vim.fn.filereadable(path) ~= 1 then
 		return
 	end
 
 	local root = M.get_root()
-	local current = vim.fn.expand "%:p"
+	if not root then
+		return
+	end
+
+	local current = vim.fn.expand("%:p")
 	local relative = current:gsub("^" .. vim.pesc(root) .. "/", "")
 
 	local lines = vim.fn.readfile(path)
@@ -189,17 +250,21 @@ end
 
 function M.pick_unchecked()
 	local path = M.get_review_path()
-	if vim.fn.filereadable(path) ~= 1 then
+	if not path or vim.fn.filereadable(path) ~= 1 then
 		vim.notify("No review in progress", vim.log.levels.WARN)
 		return
 	end
 
 	local root = M.get_root()
+	if not root then
+		return
+	end
+
 	local lines = vim.fn.readfile(path)
 	local items = {}
 
 	for _, line in ipairs(lines) do
-		local status, file = line:match "^%- %[ %] (%S+) (.+)$"
+		local status, file = line:match("^%- %[ %] (%S+) (.+)$")
 		if status and file then
 			table.insert(items, {
 				text = status .. " " .. file,
