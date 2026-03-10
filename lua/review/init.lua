@@ -23,10 +23,8 @@ end
 
 -- Helper to run git commands asynchronously with safety flags
 local function git_command(args, callback)
-	local cmd = vim.list_extend(
-		{ "git", "--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "gc.auto=0" },
-		args
-	)
+	local cmd =
+		vim.list_extend({ "git", "--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "gc.auto=0" }, args)
 
 	vim.system(cmd, { text = true }, function(result)
 		if result.code ~= 0 then
@@ -64,7 +62,7 @@ function M.get_review_path()
 end
 
 function M.is_review_buffer()
-	return vim.fn.expand "%:t" == ".review"
+	return vim.fn.expand("%:t") == ".review"
 end
 
 function M.get_base()
@@ -72,7 +70,7 @@ function M.get_base()
 	if vim.fn.filereadable(path) == 1 then
 		local lines = vim.fn.readfile(path)
 		for _, line in ipairs(lines) do
-			local base = line:match "<!%-%- base: (.+) %-%->"
+			local base = line:match("<!%-%- base: (.+) %-%->")
 			if base then
 				return base
 			end
@@ -93,19 +91,21 @@ function M.start(base, label)
 	end
 
 	git_command({ "diff", "--name-status", base }, function(files)
-		local lines = {
-			"# Review: " .. label,
-			"<!-- base: " .. base .. " -->",
-			"",
-		}
-		for _, line in ipairs(files) do
-			local status, file = line:match("^(%S+)%s+(.+)$")
-			if status and file then
-				table.insert(lines, "- [ ] " .. status .. " " .. file)
+		vim.schedule(function()
+			local lines = {
+				"# Review: " .. label,
+				"<!-- base: " .. base .. " -->",
+				"",
+			}
+			for _, line in ipairs(files) do
+				local status, file = line:match("^(%S+)%s+(.+)$")
+				if status and file then
+					table.insert(lines, "- [ ] " .. status .. " " .. file)
+				end
 			end
-		end
-		vim.fn.writefile(lines, path)
-		vim.cmd("edit " .. path)
+			vim.fn.writefile(lines, path)
+			vim.cmd("edit " .. path)
+		end)
 	end)
 end
 
@@ -123,7 +123,7 @@ function M.pick_and_start()
 	local items = {}
 
 	-- Get commits
-	git_command({ "log", "-10", "--format=%h %s" }, function(commits)
+	git_command({ "log", "-200", "--format=%h %s" }, function(commits)
 		for _, c in ipairs(commits) do
 			local hash, msg = c:match("^(%S+) (.+)$")
 			if hash then
@@ -158,15 +158,17 @@ function M.pick_and_start()
 				end
 
 				-- Show picker with all collected items
-				vim.ui.select(items, {
-					prompt = "Review Against",
-					format_item = function(item)
-						return item.text
-					end,
-				}, function(selected)
-					if selected then
-						M.start(selected.base, selected.label)
-					end
+				vim.schedule(function()
+					vim.ui.select(items, {
+						prompt = "Review Against",
+						format_item = function(item)
+							return item.text
+						end,
+					}, function(selected)
+						if selected then
+							M.start(selected.base, selected.label)
+						end
+					end)
 				end)
 			end)
 		end)
@@ -175,9 +177,9 @@ end
 
 function M.toggle_done()
 	local line = vim.api.nvim_get_current_line()
-	if line:match "^%- %[ %]" then
+	if line:match("^%- %[ %]") then
 		line = line:gsub("^%- %[ %]", "- [x]")
-	elseif line:match "^%- %[x%]" then
+	elseif line:match("^%- %[x%]") then
 		line = line:gsub("^%- %[x%]", "- [ ]")
 	end
 	vim.api.nvim_set_current_line(line)
@@ -278,21 +280,23 @@ function M.pick_unchecked()
 		return
 	end
 
-	vim.ui.select(items, {
-		prompt = "Unchecked Files",
-		format_item = function(item)
-			return item.text
-		end,
-	}, function(selected)
-		if selected then
-			vim.cmd("edit " .. selected.file)
-			vim.defer_fn(function()
-				local ok, gitsigns = pcall(require, "gitsigns")
-				if ok then
-					gitsigns.change_base(M.get_base(), true)
-				end
-			end, 100)
-		end
+	vim.schedule(function()
+		vim.ui.select(items, {
+			prompt = "Unchecked Files",
+			format_item = function(item)
+				return item.text
+			end,
+		}, function(selected)
+			if selected then
+				vim.cmd("edit " .. selected.file)
+				vim.defer_fn(function()
+					local ok, gitsigns = pcall(require, "gitsigns")
+					if ok then
+						gitsigns.change_base(M.get_base(), true)
+					end
+				end, 100)
+			end
+		end)
 	end)
 end
 
@@ -321,13 +325,13 @@ function M.register_icons()
 
 	local group_icon = get_git_icon()
 
-	wk.add {
+	wk.add({
 		{ "<leader>r", group = "Review", icon = group_icon },
 		{ keys.start.lhs, icon = "󰐊" },
 		{ keys.check.lhs, icon = "󰄬" },
 		{ keys.unchecked.lhs, icon = "󰍉" },
 		{ keys.finish.lhs, icon = "󰓛" },
-	}
+	})
 end
 
 local function setup_buffer_keymaps(bufnr)
@@ -338,9 +342,9 @@ local function setup_buffer_keymaps(bufnr)
 
 	local ok, wk = pcall(require, "which-key")
 	if ok and keys.open_diff then
-		wk.add {
+		wk.add({
 			{ keys.open_diff.lhs, M.open_file_diff, desc = keys.open_diff.desc, icon = "󰈙", buffer = bufnr },
-		}
+		})
 	elseif keys.open_diff then
 		vim.keymap.set(
 			"n",
